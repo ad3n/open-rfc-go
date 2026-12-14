@@ -28,9 +28,10 @@ func (c *Client) CallTable(ctx context.Context, functionName string, in Params, 
 	}
 	defer lease.Release()
 
-	response, err := c.exchangeCall(ctx, lease.Value(), functionName, in)
+	sess := lease.Value()
+	response, err := c.exchangeCall(ctx, sess, functionName, in)
 	if err != nil {
-		if errors.Is(err, ErrTransport) {
+		if errors.Is(err, ErrTransport) || sess.SessionClosed() {
 			lease.Discard()
 		}
 
@@ -38,11 +39,11 @@ func (c *Client) CallTable(ctx context.Context, functionName string, in Params, 
 	}
 
 	read, err := response.tableReader(key)
-	if err != nil {
-		if errors.Is(err, ErrTransport) {
-			lease.Discard()
-		}
+	if errors.Is(err, ErrTransport) || sess.SessionClosed() {
+		lease.Discard()
+	}
 
+	if err != nil {
 		return err
 	}
 

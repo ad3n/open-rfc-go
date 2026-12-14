@@ -4,6 +4,7 @@ package rfc
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/ad3n/open-rfc-go/internal/metadata"
@@ -33,14 +34,20 @@ type (
 	}
 )
 
-func (c *Client) FunctionLayout(ctx context.Context, name string) (FunctionLayout, error) {
+func (c *Client) FunctionLayout(ctx context.Context, name string) (_ FunctionLayout, err error) {
 	lease, err := c.pool.Acquire(ctx)
 	if err != nil {
 		return FunctionLayout{}, translate(err)
 	}
-	defer lease.Release()
-
 	session := lease.Value()
+	defer func() {
+		if errors.Is(err, ErrTransport) || session.SessionClosed() {
+			lease.Discard()
+		}
+
+		lease.Release()
+	}()
+
 	iface, err := c.functionInterfaceOn(ctx, session, name)
 	if err != nil {
 		return FunctionLayout{}, err
@@ -49,7 +56,11 @@ func (c *Client) FunctionLayout(ctx context.Context, name string) (FunctionLayou
 	resolve := func(name string) (rfctypes.RfcStructureDefinition, error) {
 		return c.structureDefinitionOn(ctx, session, name)
 	}
-	plan := c.planLayoutOn(ctx, session, iface, resolve)
+	plan, err := c.planLayoutOn(ctx, session, iface, resolve)
+	if err != nil {
+		return FunctionLayout{}, err
+	}
+
 	result := FunctionLayout{Name: iface.Name, Parameters: make([]ParameterLayout, 0, len(iface.Parameters))}
 	for _, p := range iface.Parameters {
 		field := FieldLayout{Name: p.ParameterName, Exid: p.Exid, Length: int(p.InternalLength), Decimals: int(p.Decimals)}

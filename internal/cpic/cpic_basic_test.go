@@ -500,3 +500,20 @@ func be32(b []byte, off int, v uint32) {
 	b[off+2] = byte(v >> 8)
 	b[off+3] = byte(v)
 }
+
+func TestCutPacketOwnsXrfcPayload(t *testing.T) {
+	payload := bytes.Repeat([]byte{'x'}, ClassicXrfcXMLChunkLength+1)
+	packet, err := EncodeCutFunctionRequest(CutFunctionRequestInput{
+		FunctionName:   "Z_TABLE",
+		XrfcParameters: []NamedValue{{Name: "ROWS", Value: payload}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	snapshot := bytes.Clone(packet)
+	clear(payload)
+	if !bytes.Equal(packet, snapshot) {
+		t.Fatal("clearing the caller's xRFC payload changed the encoded packet")
+	}
+}

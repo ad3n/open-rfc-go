@@ -24,7 +24,13 @@ func TestSendReceiveRoundTrip(t *testing.T) {
 	defer client.Close()
 	defer server.Close()
 
-	payloads := [][]byte{[]byte("hello"), []byte("second frame"), {}}
+	payloads := [][]byte{
+		[]byte("hello"),
+		bytes.Repeat([]byte{0xa5}, maxPooledFrameSize-lengthPrefixSize),
+		bytes.Repeat([]byte{0x5a}, maxPooledFrameSize-lengthPrefixSize+1),
+		[]byte("second frame"),
+		{},
+	}
 	go func() {
 		for _, p := range payloads {
 			if err := client.Send(p); err != nil {

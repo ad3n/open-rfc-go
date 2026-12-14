@@ -166,3 +166,61 @@ func TestEncodeCallTableImport(t *testing.T) {
 		t.Fatalf("row byte length = %d, want 20", input.Tables[0].RowByteLength)
 	}
 }
+
+func TestEncodeFixedTableRowsDoNotOverlap(t *testing.T) {
+	def := zsDef()
+	rows := make([]map[string]any, 3300)
+	for i := range rows {
+		rows[i] = map[string]any{"F": "RFC"}
+	}
+	rows[len(rows)-1] = map[string]any{"F": "LAST"}
+	table, err := encodeFixedTable("ROWS", def, rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	second := append([]byte(nil), table.Rows[1]...)
+	table.Rows[0] = append(table.Rows[0], 0xff)
+	if !bytes.Equal(table.Rows[1], second) {
+		t.Fatalf("growing row 0 changed row 1: got %x, want %x", table.Rows[1], second)
+	}
+
+	last := table.Rows[len(rows)-1]
+	if len(last) != int(def.ByteLength) || !bytes.HasPrefix(last, []byte{'L', 0, 'A', 0, 'S', 0, 'T', 0}) {
+		t.Fatalf("last row = %x", last)
+	}
+}
+
+func TestCoerceTableKeepsCallerRowsIntact(t *testing.T) {
+	def := rfctypes.RfcStructureDefinition{
+		Name: "ZC", ByteLength: 10,
+		Fields: []rfctypes.RfcStructureField{
+			{TableName: "ZC", FieldName: "TEXT", Exid: "C", Position: 1, InternalLength: 4},
+			{TableName: "ZC", FieldName: "QTY", Exid: "I", Position: 2, Offset: 4, InternalLength: 4},
+			{TableName: "ZC", FieldName: "RAW", Exid: "X", Position: 3, Offset: 8, InternalLength: 2},
+		},
+	}
+	resolve := func(string) (rfctypes.RfcStructureDefinition, error) { return def, nil }
+	p := param("ROWS", "T", "h", "ZC", 10)
+	canonical := map[string]any{"TEXT": "OK", "QTY": int64(8), "RAW": []byte{0x2a}}
+	fromJSON := map[string]any{"TEXT": "OK", "QTY": json.Number("8"), "RAW": "Kg=="}
+	for _, rows := range []any{[]map[string]any{canonical, fromJSON}, []any{canonical, fromJSON}} {
+		coerced, err := coerceParamValue(p, rows, resolve)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		table, err := encodeFixedTable("ROWS", def, coerced.([]map[string]any))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if !bytes.Equal(table.Rows[0], table.Rows[1]) {
+			t.Fatalf("typed and JSON rows encode differently: %x, %x", table.Rows[0], table.Rows[1])
+		}
+
+		if fromJSON["QTY"] != json.Number("8") || fromJSON["RAW"] != "Kg==" {
+			t.Fatalf("caller row was modified: %#v", fromJSON)
+		}
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"strconv"
 
@@ -64,20 +65,15 @@ func coerceParamValue(p classicrfc.FunintParameter, val any, resolve structResol
 		if err != nil {
 			return nil, err
 		}
-		rows, err := asSlice(val)
-		if err != nil {
-			return nil, err
-		}
 		fields := indexStructureFields(def)
-		out := make([]map[string]any, len(rows))
-		for i, r := range rows {
-			m, err := coerceStruct(fields, r)
-			if err != nil {
-				return nil, fmt.Errorf("row %d: %w", i, err)
-			}
-			out[i] = m
+		switch rows := val.(type) {
+		case []map[string]any:
+			return coerceRows(fields, rows)
+		case []any:
+			return coerceRows(fields, rows)
+		default:
+			return nil, fmt.Errorf("%w: expects an array", ErrInvalidParameter)
 		}
-		return out, nil
 	case isStructureExid(p.Exid):
 		def, err := resolve(p.TableName)
 		if err != nil {
@@ -97,36 +93,72 @@ func indexStructureFields(def rfctypes.RfcStructureDefinition) map[string]string
 	return fields
 }
 
+func coerceRows[T any](fields map[string]string, rows []T) ([]map[string]any, error) {
+	out := make([]map[string]any, len(rows))
+	for i, row := range rows {
+		coerced, err := coerceStruct(fields, row)
+		if err != nil {
+			return nil, fmt.Errorf("row %d: %w", i, err)
+		}
+
+		out[i] = coerced
+	}
+
+	return out, nil
+}
+
 func coerceStruct(fields map[string]string, val any) (map[string]any, error) {
 	m, ok := val.(map[string]any)
 	if !ok {
 		return nil, fmt.Errorf("%w: expects an object", ErrInvalidParameter)
 	}
 
-	out := make(map[string]any, len(m))
-	for k, v := range m {
-		exid, ok := fields[k]
+	if m == nil {
+		return make(map[string]any), nil
+	}
+
+	var out map[string]any
+	for key, original := range m {
+		exid, ok := fields[key]
 		if !ok {
-			out[k] = v
 			continue
 		}
-		cv, err := coerceScalar(exid, v)
+
+		converted, changed, err := convertScalar(exid, original)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", k, err)
+			return nil, fmt.Errorf("%s: %w", key, err)
 		}
-		out[k] = cv
+
+		if !changed {
+			continue
+		}
+
+		if out == nil {
+			out = maps.Clone(m)
+		}
+
+		out[key] = converted
 	}
+
+	if out == nil {
+		return m, nil
+	}
+
 	return out, nil
 }
 
-// coerceScalar converts one JSON-native value to the Go type the classic/xRFC
-// codecs expect for the given EXID.
+// coerceScalar converts JSON-native values to the types accepted by the wire codecs.
 func coerceScalar(exid string, v any) (any, error) {
+	result, _, err := convertScalar(exid, v)
+	return result, err
+}
+
+func convertScalar(exid string, v any) (result any, changed bool, err error) {
 	switch exid {
 	case "I", "s", "b", "8":
 		n, ok := toInt64(v)
 		if !ok {
-			return nil, fmt.Errorf("%w: expects an integer", ErrInvalidParameter)
+			return nil, false, fmt.Errorf("%w: expects an integer", ErrInvalidParameter)
 		}
 
 		minimum, maximum := int64(math.MinInt64), int64(math.MaxInt64)
@@ -140,48 +172,61 @@ func coerceScalar(exid string, v any) (any, error) {
 		}
 
 		if n < minimum || n > maximum {
-			return nil, fmt.Errorf("%w: integer outside %d..%d", ErrInvalidParameter, minimum, maximum)
+			return nil, false, fmt.Errorf("%w: integer outside %d..%d", ErrInvalidParameter, minimum, maximum)
 		}
 
-		return n, nil
+		if _, ok := v.(int64); ok {
+			return v, false, nil
+		}
+
+		return n, true, nil
 	case "F", "a", "e":
+		if _, ok := v.(float64); ok {
+			return v, false, nil
+		}
+
 		f, ok := toFloat64(v)
 		if !ok {
-			return nil, fmt.Errorf("%w: expects a number", ErrInvalidParameter)
+			return nil, false, fmt.Errorf("%w: expects a number", ErrInvalidParameter)
 		}
-		return f, nil
+
+		return f, true, nil
 	case "P":
-		// packed decimal travels as a decimal string
 		switch t := v.(type) {
 		case string:
-			return t, nil
+			return v, false, nil
 		case json.Number:
-			return t.String(), nil
+			return t.String(), true, nil
 		case float64:
-			return strconv.FormatFloat(t, 'f', -1, 64), nil
+			return strconv.FormatFloat(t, 'f', -1, 64), true, nil
 		}
-		return fmt.Sprint(v), nil
+
+		return fmt.Sprint(v), true, nil
 	case "X", "y":
 		switch t := v.(type) {
 		case []byte:
-			return t, nil
+			return v, false, nil
 		case string:
 			b, err := base64.StdEncoding.DecodeString(t)
 			if err != nil {
-				return nil, fmt.Errorf("%w: expects base64 for RAW/XSTRING: %v", ErrInvalidParameter, err)
+				return nil, false, fmt.Errorf("%w: expects base64 for RAW/XSTRING: %v", ErrInvalidParameter, err)
 			}
-			return b, nil
+
+			return b, true, nil
 		}
-		return nil, fmt.Errorf("%w: expects base64 string or bytes", ErrInvalidParameter)
+
+		return nil, false, fmt.Errorf("%w: expects base64 string or bytes", ErrInvalidParameter)
 	}
-	// character-like (C, N, g, D, T, p, ...) — keep as string
-	if s, ok := v.(string); ok {
-		return s, nil
+
+	if _, ok := v.(string); ok {
+		return v, false, nil
 	}
+
 	if n, ok := v.(json.Number); ok {
-		return n.String(), nil
+		return n.String(), true, nil
 	}
-	return fmt.Sprint(v), nil
+
+	return fmt.Sprint(v), true, nil
 }
 
 func toInt64(v any) (int64, bool) {

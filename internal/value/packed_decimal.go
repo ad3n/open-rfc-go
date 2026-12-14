@@ -136,46 +136,62 @@ func packedGeometry(byteLength, decimals int, path string) (int, error) {
 
 // EncodePackedDecimal encodes an ABAP TYPE P packed BCD value with a trailing
 // C/D sign nibble. The value is a decimal string.
-func EncodePackedDecimal(value string, byteLength, decimals int, path string) ([]byte, error) {
+func EncodePackedDecimal(text string, byteLength, decimals int, path string) ([]byte, error) {
+	digits, err := packedDigits(text, byteLength, decimals, path)
+	if err != nil {
+		return nil, err
+	}
+
+	dst := make([]byte, byteLength)
+	putPackedDigits(dst, digits)
+	return dst, nil
+}
+
+func EncodePackedDecimalInto(dst []byte, text string, decimals int, path string) error {
+	digits, err := packedDigits(text, len(dst), decimals, path)
+	if err != nil {
+		return err
+	}
+
+	clear(dst)
+	putPackedDigits(dst, digits)
+	return nil
+}
+
+func packedDigits(text string, byteLength, decimals int, path string) (scaled, error) {
 	if path == "" {
 		path = "packed decimal"
 	}
+
 	capacity, err := packedGeometry(byteLength, decimals, path)
 	if err != nil {
-		return nil, err
+		return scaled{}, err
 	}
-	if value == "" {
-		value = "0"
+
+	if text == "" {
+		text = "0"
 	}
-	if len(value) > maxPackedDecimalTextLength {
-		return nil, fmt.Errorf("%w: %s decimal text exceeds %d characters", ErrPackedRange, path, maxPackedDecimalTextLength)
+
+	if len(text) > maxPackedDecimalTextLength {
+		return scaled{}, fmt.Errorf("%w: %s decimal text exceeds %d characters", ErrPackedRange, path, maxPackedDecimalTextLength)
 	}
-	s, err := scaledDigits(value, decimals, capacity, path)
-	if err != nil {
-		return nil, err
-	}
-	digits := padStartZeros(s.digits, capacity)
-	sign := "C"
-	if s.negative {
-		sign = "D"
-	}
-	nibbles := digits + sign
-	out := make([]byte, byteLength)
-	for i := 0; i < byteLength; i++ {
-		b, err := strconv.ParseUint(nibbles[i*2:i*2+2], 16, 8)
-		if err != nil {
-			return nil, fmt.Errorf("%w: %s internal nibble error", ErrPackedRange, path)
-		}
-		out[i] = byte(b)
-	}
-	return out, nil
+
+	return scaledDigits(text, decimals, capacity, path)
 }
 
-func padStartZeros(s string, width int) string {
-	if len(s) >= width {
-		return s
+func putPackedDigits(dst []byte, digits scaled) {
+	sign := byte(0xc)
+	if digits.negative {
+		sign = 0xd
 	}
-	return strings.Repeat("0", width-len(s)) + s
+
+	dst[len(dst)-1] = sign
+	start := len(dst)*2 - 1 - len(digits.digits)
+	for i := range len(digits.digits) {
+		index := start + i
+		shift := 4 * (1 - index%2)
+		dst[index/2] |= (digits.digits[i] - '0') << shift
+	}
 }
 
 var decimalDigitsOnly = regexp.MustCompile(`^\d+$`)

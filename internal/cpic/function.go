@@ -85,19 +85,35 @@ func checkedMaximumRfcPacketSize(v *uint32) uint32 {
 	return 0x8500
 }
 
-func packetTrailer(packetPrefixAndChainLength int, maximumRfcPacketSize uint32) []byte {
-	cpicPacketSize := packetPrefixAndChainLength + 2
-	if cpicPacketSize > appc.MaxApplicationDataFragmentLength {
-		// Streamed mode: the logical CUT message closes with the field chain's
-		// empty End field followed only by the 0xffff packet sentinel.
-		return []byte{0xff, 0xff}
+func encodeFunctionPacket(prefix []byte, initialTag uint16, fields []Field, maximumRfcPacketSize uint32) ([]byte, error) {
+	chainSize, err := FieldChainByteLength(initialTag, fields, FieldChainLimits{})
+	if err != nil {
+		return nil, err
 	}
-	trailer := make([]byte, 10)
-	binary.BigEndian.PutUint16(trailer[0:], uint16(TagEnd))
-	binary.BigEndian.PutUint16(trailer[2:], 0)
+
+	chainEnd := len(prefix) + chainSize
+	cpicPacketSize := chainEnd + 2
+	trailerSize := 10
+	if cpicPacketSize > appc.MaxApplicationDataFragmentLength {
+		trailerSize = 2
+	}
+
+	packet := make([]byte, chainEnd+trailerSize)
+	copy(packet, prefix)
+	if err := encodeFieldChainInto(packet[len(prefix):chainEnd], initialTag, fields); err != nil {
+		return nil, err
+	}
+
+	trailer := packet[chainEnd:]
+	if trailerSize == 2 {
+		binary.BigEndian.PutUint16(trailer, 0xffff)
+		return packet, nil
+	}
+
+	binary.BigEndian.PutUint16(trailer, uint16(TagEnd))
 	binary.BigEndian.PutUint16(trailer[4:], uint16(cpicPacketSize))
 	binary.BigEndian.PutUint32(trailer[6:], maximumRfcPacketSize)
-	return trailer
+	return packet, nil
 }
 
 // InspectRequestAppcFraming inspects the bounded CPIC request trailer before
@@ -149,16 +165,7 @@ func EncodeFunctionRequest(input FunctionRequestInput) ([]byte, error) {
 		{Tag: uint16(TagCallContext), Value: nil},
 		{Tag: uint16(TagEnd), Value: nil},
 	}
-	chainByteLength, err := FieldChainByteLength(uint16(TagStart), fields, FieldChainLimits{})
-	if err != nil {
-		return nil, err
-	}
-	trailer := packetTrailer(len(cpicFunctionRequestPrefix)+chainByteLength, maximumRfcPacketSize)
-	chain, err := EncodeFieldChain(uint16(TagStart), fields, FieldChainLimits{})
-	if err != nil {
-		return nil, err
-	}
-	return concat(cpicFunctionRequestPrefix, chain, trailer), nil
+	return encodeFunctionPacket(cpicFunctionRequestPrefix, uint16(TagStart), fields, maximumRfcPacketSize)
 }
 
 func rejectDuplicates(values []string, kind string) error {
@@ -289,22 +296,13 @@ func EncodeCutFunctionRequest(input CutFunctionRequestInput) ([]byte, error) {
 			if end > len(parameter.Value) {
 				end = len(parameter.Value)
 			}
-			fields = append(fields, Field{Tag: uint16(TagXRfcData), Value: append([]byte(nil), parameter.Value[offset:end]...)})
+			fields = append(fields, Field{Tag: uint16(TagXRfcData), Value: parameter.Value[offset:end]})
 		}
 		fields = append(fields, Field{Tag: uint16(TagXRfcParameter), Value: nil})
 	}
 	fields = append(fields, Field{Tag: uint16(TagEnd), Value: nil})
 
-	chainByteLength, err := FieldChainByteLength(uint16(TagContextEnd), fields, FieldChainLimits{})
-	if err != nil {
-		return nil, err
-	}
-	trailer := packetTrailer(len(cpicCutFunctionRequestPrefix)+chainByteLength, maximumRfcPacketSize)
-	chain, err := EncodeFieldChain(uint16(TagContextEnd), fields, FieldChainLimits{})
-	if err != nil {
-		return nil, err
-	}
-	return concat(cpicCutFunctionRequestPrefix, chain, trailer), nil
+	return encodeFunctionPacket(cpicCutFunctionRequestPrefix, uint16(TagContextEnd), fields, maximumRfcPacketSize)
 }
 
 // skipKernel916Lead drops the one field that an ABAP kernel 9.16 sends before the

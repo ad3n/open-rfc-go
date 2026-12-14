@@ -273,9 +273,26 @@ func encodeFixedTable(name string, def rfctypes.RfcStructureDefinition, rows []m
 		return cpic.Table{}, fmt.Errorf("%w: %s row 0: %v", ErrProtocol, name, err)
 	}
 
+	const targetBlockSize = 64 * 1024
+	width := table.RowByteLength
+	rowsPerBlock := targetBlockSize / max(1, width)
+	block := []byte{}
 	table.Rows = make([][]byte, len(rows))
 	for i, row := range rows {
-		encoded, err := codec.Encode(row)
+		var encoded []byte
+		switch {
+		case rowsPerBlock <= 1:
+			encoded, err = codec.Encode(row)
+		default:
+			if len(block) < width {
+				block = make([]byte, min(rowsPerBlock, len(rows)-i)*width)
+			}
+
+			encoded = block[:width:width]
+			block = block[width:]
+			err = codec.EncodeInto(encoded, row)
+		}
+
 		if err != nil {
 			return cpic.Table{}, fmt.Errorf("%w: %s row %d: %v", ErrProtocol, name, i, err)
 		}

@@ -272,3 +272,22 @@ func TestAZeroLimitAcceptsOnlyEmptyPayloads(t *testing.T) {
 		t.Fatalf("Push returned %v, want ErrPayloadTooLarge", err)
 	}
 }
+
+func TestAppendFramePreservesPrefixAndHandlesOverlappingPayload(t *testing.T) {
+	buffer := make([]byte, 6, 32)
+	copy(buffer, "prerfc")
+	got, err := AppendFrame(buffer[:3], buffer[3:])
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := []byte{'p', 'r', 'e', 0, 0, 0, 3, 'r', 'f', 'c'}
+	if !bytes.Equal(got, want) || &got[0] != &buffer[0] {
+		t.Fatalf("got %x, want %x in the original buffer", got, want)
+	}
+
+	expanded, err := AppendFrame(buffer[:3:3], []byte("rfc"))
+	if err != nil || !bytes.Equal(expanded, want) {
+		t.Fatalf("grow: got %x, %v, want %x", expanded, err, want)
+	}
+}

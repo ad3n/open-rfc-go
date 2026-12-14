@@ -15,12 +15,19 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"unicode/utf16"
 
 	"github.com/ad3n/open-rfc-go/internal/cpic"
 )
 
 func u16(s string) []byte {
-	return utf16leEncode(s)
+	units := utf16.Encode([]rune(s))
+	out := make([]byte, 0, len(units)*2)
+	for _, unit := range units {
+		out = binary.LittleEndian.AppendUint16(out, unit)
+	}
+
+	return out
 }
 
 func TestAbapCharRoundTrip(t *testing.T) {

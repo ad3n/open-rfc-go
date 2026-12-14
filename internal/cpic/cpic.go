@@ -290,10 +290,12 @@ func FieldChainByteLength(initialPreviousTag uint16, fields []Field, limits Fiel
 		if err != nil {
 			return 0, err
 		}
-		byteLength += 2 + hl + len(field.Value)
-		if byteLength > r.maxChainLength {
+		overhead := 2 + hl
+		if len(field.Value) > r.maxChainLength-byteLength-overhead {
 			return 0, fmt.Errorf("%w: CPIC field chain length exceeds configured limit %d", ErrRange, r.maxChainLength)
 		}
+
+		byteLength += overhead + len(field.Value)
 	}
 	return byteLength, nil
 }
@@ -306,22 +308,30 @@ func EncodeFieldChain(initialPreviousTag uint16, fields []Field, limits FieldCha
 		return nil, err
 	}
 	encoded := make([]byte, byteLength)
+	if err := encodeFieldChainInto(encoded, initialPreviousTag, fields); err != nil {
+		return nil, err
+	}
+
+	return encoded, nil
+}
+
+func encodeFieldChainInto(dst []byte, initialPreviousTag uint16, fields []Field) error {
 	offset := 0
 	previousTag := initialPreviousTag
 	for _, field := range fields {
-		binary.BigEndian.PutUint16(encoded[offset:], previousTag)
+		binary.BigEndian.PutUint16(dst[offset:], previousTag)
 		offset += 2
-		header, err := rfcpro.EncodeFieldHeader(field.Tag, len(field.Value))
+		headerSize, err := rfcpro.EncodeFieldHeaderInto(dst[offset:], field.Tag, len(field.Value))
 		if err != nil {
-			return nil, err
+			return err
 		}
-		copy(encoded[offset:], header)
-		offset += len(header)
-		copy(encoded[offset:], field.Value)
+
+		offset += headerSize
+		copy(dst[offset:], field.Value)
 		offset += len(field.Value)
 		previousTag = field.Tag
 	}
-	return encoded, nil
+	return nil
 }
 
 // DecodeFieldChain decodes and validates a complete chained CPIC field region.

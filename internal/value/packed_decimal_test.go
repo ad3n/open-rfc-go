@@ -8,6 +8,7 @@
 package value
 
 import (
+	"bytes"
 	"encoding/hex"
 	"errors"
 	"strings"
@@ -57,6 +58,15 @@ func TestPackedDecimalKnownVectors(t *testing.T) {
 		}
 		if hex.EncodeToString(got) != c.wantHex {
 			t.Fatalf("encode(%q) = %s, want %s", c.value, hex.EncodeToString(got), c.wantHex)
+		}
+
+		dst := bytes.Repeat([]byte{0xff}, c.byteLength)
+		if err := EncodePackedDecimalInto(dst, c.value, c.decimals, "p"); err != nil {
+			t.Fatal(err)
+		}
+
+		if hex.EncodeToString(dst) != c.wantHex {
+			t.Fatalf("encode into (%q) = %x, want %s", c.value, dst, c.wantHex)
 		}
 	}
 }

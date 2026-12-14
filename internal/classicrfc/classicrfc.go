@@ -104,18 +104,78 @@ func characterCount(v int, field string) error {
 }
 
 // EncodeAbapChar encodes a fixed-width Unicode CHAR value, space-padded.
-func EncodeAbapChar(value_ string, characters int) ([]byte, error) {
+func EncodeAbapChar(text string, characters int) ([]byte, error) {
+	if err := validateAbapChar(text, characters); err != nil {
+		return nil, err
+	}
+
+	dst := make([]byte, characters*2)
+	putAbapChar(dst, text)
+	return dst, nil
+}
+
+func EncodeAbapCharInto(dst []byte, text string) error {
+	if len(dst)&1 != 0 {
+		return fmt.Errorf("%w: Unicode ABAP CHAR must have an even byte length", ErrRange)
+	}
+
+	if err := validateAbapChar(text, len(dst)/2); err != nil {
+		return err
+	}
+
+	putAbapChar(dst, text)
+	return nil
+}
+
+func validateAbapChar(text string, characters int) error {
 	if err := characterCount(characters, "ABAP CHAR length"); err != nil {
-		return nil, err
+		return err
 	}
-	if err := value.AssertUnicodeScalarText(value_, "ABAP CHAR value"); err != nil {
-		return nil, err
+
+	if err := value.AssertUnicodeScalarText(text, "ABAP CHAR value"); err != nil {
+		return err
 	}
-	if codeUnitLen(value_) > characters {
-		return nil, fmt.Errorf("%w: ABAP CHAR value of %d characters does not fit CHAR(%d)", ErrRange, codeUnitLen(value_), characters)
+
+	if len(text) <= characters {
+		return nil
 	}
-	padded := value_ + strings.Repeat(" ", characters-codeUnitLen(value_))
-	return utf16leEncode(padded), nil
+
+	width := codeUnitLen(text)
+	if width > characters {
+		return fmt.Errorf("%w: ABAP CHAR value of %d characters does not fit CHAR(%d)", ErrRange, width, characters)
+	}
+
+	return nil
+}
+
+func putAbapChar(dst []byte, text string) {
+	if abapCharSIMD && len(dst) >= 16 && (len(text) == 0 || text[0] < 0x80) {
+		prefix := putAbapASCIIPrefix(dst, text)
+		if prefix == len(text) {
+			return
+		}
+
+		dst = dst[prefix*2:]
+		text = text[prefix:]
+	}
+
+	offset := 0
+	for _, r := range text {
+		if r <= 0xffff {
+			binary.LittleEndian.PutUint16(dst[offset:], uint16(r))
+			offset += 2
+			continue
+		}
+
+		high, low := utf16.EncodeRune(r)
+		binary.LittleEndian.PutUint16(dst[offset:], uint16(high))
+		binary.LittleEndian.PutUint16(dst[offset+2:], uint16(low))
+		offset += 4
+	}
+
+	for ; offset < len(dst); offset += 2 {
+		binary.LittleEndian.PutUint16(dst[offset:], ' ')
+	}
 }
 
 func abapCharacterBytes(v []byte, expected int, hasExpected bool) (string, error) {
@@ -625,15 +685,16 @@ func DecodeFunintRow(v []byte) (FunintParameter, error) {
 	}, nil
 }
 
-func codeUnitLen(s string) int { return len(utf16.Encode([]rune(s))) }
-
-func utf16leEncode(s string) []byte {
-	units := utf16.Encode([]rune(s))
-	out := make([]byte, len(units)*2)
-	for i, u := range units {
-		binary.LittleEndian.PutUint16(out[i*2:], u)
+func codeUnitLen(s string) int {
+	width := 0
+	for _, r := range s {
+		width++
+		if r > 0xffff {
+			width++
+		}
 	}
-	return out
+
+	return width
 }
 
 func utf16leDecode(b []byte) string {

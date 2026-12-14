@@ -62,14 +62,27 @@ var (
 // The returned frame never aliases payload, so the caller may reuse or mutate
 // its slice immediately.
 func EncodeFrame(payload []byte) ([]byte, error) {
-	if uint64(len(payload)) > math.MaxUint32 {
+	return AppendFrame(nil, payload)
+}
+
+// AppendFrame appends a length-prefixed payload to dst. Payload may overlap dst.
+func AppendFrame(dst, payload []byte) ([]byte, error) {
+	if uint64(len(payload)) > math.MaxUint32 || len(payload) > math.MaxInt-lengthBytes-len(dst) {
 		return nil, fmt.Errorf("%w: %d bytes", ErrPayloadTooLong, len(payload))
 	}
 
-	frame := make([]byte, lengthBytes+len(payload))
-	binary.BigEndian.PutUint32(frame[:lengthBytes], uint32(len(payload)))
-	copy(frame[lengthBytes:], payload)
-	return frame, nil
+	start := len(dst)
+	end := start + lengthBytes + len(payload)
+	if end > cap(dst) {
+		expanded := make([]byte, end)
+		copy(expanded, dst)
+		dst = expanded
+	}
+
+	dst = dst[:end]
+	copy(dst[start+lengthBytes:], payload)
+	binary.BigEndian.PutUint32(dst[start:], uint32(len(payload)))
+	return dst, nil
 }
 
 // FrameDecoder incrementally separates NI frames from an arbitrarily chunked

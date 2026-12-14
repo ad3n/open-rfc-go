@@ -21,8 +21,6 @@ import (
 	"fmt"
 	"math"
 	"regexp"
-	"strings"
-	"unicode/utf16"
 
 	"github.com/ad3n/open-rfc-go/internal/classicrfc"
 	"github.com/ad3n/open-rfc-go/internal/cpic"
@@ -230,15 +228,6 @@ func requireInt(v any, min, max int64, path string) (int64, error) {
 	return n, nil
 }
 
-func utf16le(s string) []byte {
-	units := utf16.Encode([]rune(s))
-	out := make([]byte, len(units)*2)
-	for i, u := range units {
-		binary.LittleEndian.PutUint16(out[i*2:], u)
-	}
-	return out
-}
-
 func initialValue(field rfctypes.RfcStructureField, path string) (any, error) {
 	if value.IsClassicTemporalExid(field.Exid) {
 		return value.ClassicTemporalInitialValue(value.TemporalExid(field.Exid))
@@ -247,11 +236,7 @@ func initialValue(field rfctypes.RfcStructureField, path string) (any, error) {
 	case "C":
 		return "", nil
 	case "N":
-		chars, err := characterLength(field, path)
-		if err != nil {
-			return nil, err
-		}
-		return strings.Repeat("0", chars), nil
+		return "", nil
 	case "D":
 		return "00000000", nil
 	case "T":
@@ -293,15 +278,7 @@ func writeValue(target []byte, field rfctypes.RfcStructureField, path string, v 
 		if !ok {
 			return fmt.Errorf("%w: %s expects a string", ErrStructure, path)
 		}
-		chars, err := characterLength(field, path)
-		if err != nil {
-			return err
-		}
-		enc, err := classicrfc.EncodeAbapChar(s, chars)
-		if err != nil {
-			return err
-		}
-		copy(target[offset:], enc)
+		return classicrfc.EncodeAbapCharInto(target[offset:offset+int(field.InternalLength)], s)
 	case "N":
 		s, ok := v.(string)
 		chars, err := characterLength(field, path)
@@ -311,11 +288,16 @@ func writeValue(target []byte, field rfctypes.RfcStructureField, path string, v 
 		if !ok || !numericDigits.MatchString(s) || len(s) > chars {
 			return fmt.Errorf("%w: %s expects at most %d decimal digits", ErrStructure, path, chars)
 		}
-		enc, err := classicrfc.EncodeAbapChar(strings.Repeat("0", chars-len(s))+s, chars)
-		if err != nil {
+		dst := target[offset : offset+int(field.InternalLength)]
+		if err := classicrfc.EncodeAbapCharInto(dst, s); err != nil {
 			return err
 		}
-		copy(target[offset:], enc)
+
+		start := len(dst) - len(s)*2
+		copy(dst[start:], dst[:len(s)*2])
+		for i := 0; i < start; i += 2 {
+			dst[i] = '0'
+		}
 	case "D":
 		s, ok := v.(string)
 		if !ok {
@@ -325,7 +307,9 @@ func writeValue(target []byte, field rfctypes.RfcStructureField, path string, v 
 		if err != nil {
 			return err
 		}
-		copy(target[offset:], utf16le(wire))
+		for i := range len(wire) {
+			target[offset+i*2] = wire[i]
+		}
 	case "T":
 		s, ok := v.(string)
 		if !ok {
@@ -335,7 +319,9 @@ func writeValue(target []byte, field rfctypes.RfcStructureField, path string, v 
 		if err != nil {
 			return err
 		}
-		copy(target[offset:], utf16le(wire))
+		for i := range len(wire) {
+			target[offset+i*2] = wire[i]
+		}
 	case "X":
 		b, ok := v.([]byte)
 		if !ok {
@@ -380,11 +366,7 @@ func writeValue(target []byte, field rfctypes.RfcStructureField, path string, v 
 		if !ok {
 			return fmt.Errorf("%w: %s expects a decimal string", ErrStructure, path)
 		}
-		enc, err := value.EncodePackedDecimal(s, int(field.InternalLength), int(field.Decimals), path)
-		if err != nil {
-			return err
-		}
-		copy(target[offset:], enc)
+		return value.EncodePackedDecimalInto(target[offset:offset+int(field.InternalLength)], s, int(field.Decimals), path)
 	case "a":
 		s, ok := v.(string)
 		if !ok {
@@ -474,13 +456,33 @@ func Encode(def rfctypes.RfcStructureDefinition, input map[string]any) ([]byte, 
 }
 
 func (c FixedCodec) Encode(input map[string]any) ([]byte, error) {
+	return c.encode(input, nil)
+}
+
+// EncodeInto writes a fixed row to dst. The destination must not overlap any input bytes.
+func (c FixedCodec) EncodeInto(dst []byte, input map[string]any) error {
+	if len(dst) != int(c.def.ByteLength) {
+		return fmt.Errorf("%w: %s structure must contain exactly %d bytes; received %d", ErrStructure, c.def.Name, c.def.ByteLength, len(dst))
+	}
+
+	_, err := c.encode(input, dst)
+	return err
+}
+
+func (c FixedCodec) encode(input map[string]any, result []byte) ([]byte, error) {
 	for name := range input {
 		if !c.names[name] {
 			return nil, fmt.Errorf("%w: %s contains unknown field %s", ErrStructure, c.def.Name, name)
 		}
 	}
 
-	result := make([]byte, c.def.ByteLength)
+	switch {
+	case result == nil:
+		result = make([]byte, c.def.ByteLength)
+	default:
+		clear(result)
+	}
+
 	for i, field := range c.def.Fields {
 		path := c.paths[i]
 		v, supplied := input[field.FieldName]

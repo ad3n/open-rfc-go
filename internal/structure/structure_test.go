@@ -209,3 +209,50 @@ func TestFixedCodecRejectsOverflowingWidth(t *testing.T) {
 		t.Fatalf("overflowing field geometry: %v", err)
 	}
 }
+
+func TestFixedCodecEncodeIntoReusesStorage(t *testing.T) {
+	def := rfctypes.RfcStructureDefinition{
+		Name:       "ZTEST",
+		ByteLength: 34,
+		Fields: []rfctypes.RfcStructureField{
+			fld("TEXT", "C", 1, 0, 6, 0),
+			fld("RAW", "X", 2, 8, 3, 0),
+			fld("COUNT", "I", 3, 12, 4, 0),
+			fld("NUM", "N", 4, 16, 6, 0),
+			fld("TIME", "T", 5, 22, 12, 0),
+		},
+	}
+	codec, err := NewFixedCodec(def)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dst := bytes.Repeat([]byte{0xff}, int(def.ByteLength)+1)
+	data := map[string]any{"TEXT": "😀A", "RAW": []byte{0xab}, "COUNT": int32(123), "NUM": "42", "TIME": "010203"}
+	want := []byte{
+		0x3d, 0xd8, 0x00, 0xde, 'A', 0, ' ', 0,
+		0xab, 0, 0, 0, 123, 0, 0, 0,
+		'0', 0, '4', 0, '2', 0, '0', 0, '1', 0, '0', 0, '2', 0, '0', 0, '3', 0,
+		0xff,
+	}
+	if err := codec.EncodeInto(dst[:def.ByteLength], data); err != nil {
+		t.Fatal(err)
+	}
+
+	if !bytes.Equal(dst, want) {
+		t.Fatalf("got %x, want %x", dst, want)
+	}
+
+	if err := codec.EncodeInto(dst, data); !errors.Is(err, ErrStructure) {
+		t.Fatalf("invalid destination width: %v", err)
+	}
+
+	allocs := testing.AllocsPerRun(100, func() {
+		if err := codec.EncodeInto(dst[:def.ByteLength], data); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("EncodeInto allocated %g times per row", allocs)
+	}
+}

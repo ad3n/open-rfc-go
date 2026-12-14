@@ -19,14 +19,22 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"sync"
 	"time"
 
 	"github.com/ad3n/open-rfc-go/internal/saprouter"
 	"github.com/ad3n/open-rfc-go/ni"
 )
 
-// ErrClosed reports a read or write on a connection the peer has closed.
-var ErrClosed = errors.New("transport: connection closed")
+const (
+	lengthPrefixSize   = 4
+	maxPooledFrameSize = 32 * 1024
+)
+
+var (
+	ErrClosed        = errors.New("transport: connection closed")
+	sendFrameBuffers = sync.Pool{New: func() any { return new([]byte) }}
+)
 
 // Options tunes a Transport. A zero timeout disables that deadline.
 type Options struct {
@@ -117,7 +125,6 @@ func DialWith(ctx context.Context, network, addr string, opts DialOptions) (*Tra
 func New(conn net.Conn, opts Options) *Transport {
 	maxPayload := opts.maxPayload()
 	dec, _ := ni.NewFrameDecoder(maxPayload)
-	const lengthPrefixSize = 4
 	readSize := 32 * 1024
 	if maxPayload < readSize-lengthPrefixSize {
 		readSize = maxPayload + lengthPrefixSize
@@ -128,7 +135,22 @@ func New(conn net.Conn, opts Options) *Transport {
 
 // Send writes one NI record carrying payload.
 func (t *Transport) Send(payload []byte) error {
-	frame, err := ni.EncodeFrame(payload)
+	var buffer *[]byte
+	var dst []byte
+	if len(payload) <= maxPooledFrameSize-lengthPrefixSize {
+		buffer = sendFrameBuffers.Get().(*[]byte)
+		dst = *buffer
+	}
+
+	frame, err := ni.AppendFrame(dst, payload)
+	if buffer != nil {
+		defer func() {
+			clear(frame)
+			*buffer = frame[:0]
+			sendFrameBuffers.Put(buffer)
+		}()
+	}
+
 	if err != nil {
 		return err
 	}

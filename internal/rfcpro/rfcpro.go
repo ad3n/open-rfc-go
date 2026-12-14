@@ -97,14 +97,33 @@ func EncodeFieldHeader(tag uint16, length int) ([]byte, error) {
 		return nil, err
 	}
 	buf := make([]byte, byteLength)
-	binary.BigEndian.PutUint16(buf[0:], tag)
-	if byteLength == 4 {
-		binary.BigEndian.PutUint16(buf[2:], uint16(length))
-	} else {
-		binary.BigEndian.PutUint16(buf[2:], ExtendedLengthSentinel)
-		binary.BigEndian.PutUint32(buf[4:], uint32(int32(length)))
-	}
+	putFieldHeader(buf, tag, length)
 	return buf, nil
+}
+
+func EncodeFieldHeaderInto(dst []byte, tag uint16, length int) (int, error) {
+	size, err := FieldHeaderByteLength(length)
+	if err != nil {
+		return 0, err
+	}
+
+	if len(dst) < size {
+		return 0, fmt.Errorf("%w: RFCPRO field header needs %d bytes; %d remain", ErrShortHeader, size, len(dst))
+	}
+
+	putFieldHeader(dst[:size], tag, length)
+	return size, nil
+}
+
+func putFieldHeader(dst []byte, tag uint16, length int) {
+	binary.BigEndian.PutUint16(dst, tag)
+	if len(dst) == 4 {
+		binary.BigEndian.PutUint16(dst[2:], uint16(length))
+		return
+	}
+
+	binary.BigEndian.PutUint16(dst[2:], ExtendedLengthSentinel)
+	binary.BigEndian.PutUint32(dst[4:], uint32(length))
 }
 
 // DecodeFieldHeader decodes a header prefix, applying the default maximum value
